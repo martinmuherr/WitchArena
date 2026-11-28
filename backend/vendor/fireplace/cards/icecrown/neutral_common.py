@@ -144,7 +144,8 @@ class ICC_855:
 class ICC_900:
     """Necrotic Geist"""
 
-    events = Death(FRIENDLY_MINIONS - SELF).on(Summon(CONTROLLER, "ICC_900t"))
+    # HS_WitchArena: FRIENDLY_MINIONS solo mira el tablero y el esbirro ya no está al morir
+    events = Death(FRIENDLY + MINION - SELF).on(Summon(CONTROLLER, "ICC_900t"))
 
 
 class ICC_904:

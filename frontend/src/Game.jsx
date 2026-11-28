@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "./api.js";
 import { Art, Card, CardArt, CardBack, RichText } from "./Card.jsx";
+import { RoomChat } from "./RoomChat.jsx";
+import { isMuted, playAttack, playCardCast, playMinionDrop, playTurnStart, setMuted } from "./sfx.js";
 
 const FLAG_ES = {
   taunt: "Provocar", divine_shield: "Escudo divino", stealthed: "Sigilo", frozen: "Congelado",
@@ -166,6 +168,10 @@ function Minion({ m, onClick, targetable, active, canAct, hoverProps }) {
       <div className={"stat atk" + (buffed && m.atk > m.base.atk ? " up" : "")}>{m.atk}</div>
       <div className={"stat hp" + (m.damage ? " hurt" : buffed && m.health > m.base.health ? " up" : "")}>{m.health}</div>
       {flags.includes("frozen") && <Frozen />}
+      {flags.includes("poisonous") && <div className="poison-drop" title="Veneno" />}
+      {flags.includes("windfury") && (
+        <div className="wind" title="Viento furioso"><i /><i /><i /></div>
+      )}
     </div>
   );
 }
@@ -362,6 +368,11 @@ function SidePanel({ view, hoverProps, gameId, onView }) {
   const chat = view.chat || [];
   const lastSeen = useRef(null);
   const [unread, setUnread] = useState(0);
+  const [chatTab, setChatTab] = useState("game");
+  const chatTabRef = useRef("game");
+  chatTabRef.current = chatTab;
+  const [roomUnread, setRoomUnread] = useState(0);
+  const [muted, setMutedState] = useState(isMuted());
   useLayoutEffect(() => {
     const el = logRef.current;
     if (el && stickLog.current) el.scrollTop = el.scrollHeight;
@@ -410,7 +421,21 @@ function SidePanel({ view, hoverProps, gameId, onView }) {
           </div>
         ))}
       </div>
-      <div className="sp-title">Chat {unread > 0 && <span className="unread">{unread}</span>}</div>
+      <div className="sp-title chat-tabs">
+        <button className={chatTab === "game" ? "on" : ""} onClick={() => { setChatTab("game"); setUnread(0); }}>
+          Partida {unread > 0 && <span className="unread">{unread}</span>}
+        </button>
+        <button className={chatTab === "room" ? "on" : ""} onClick={() => { setChatTab("room"); setRoomUnread(0); }}>
+          Sala {roomUnread > 0 && <span className="unread">{roomUnread}</span>}
+        </button>
+        <button className="mute" title={muted ? "Activar sonido" : "Silenciar"} onClick={() => { setMuted(!muted); setMutedState(!muted); }}>
+          {muted ? "🔇" : "🔊"}
+        </button>
+      </div>
+      <div className={"room-chat-wrap" + (chatTab === "room" ? "" : " hidden")}>
+        <RoomChat compact onNew={(n) => { if (chatTabRef.current !== "room") setRoomUnread((u) => u + n); }} />
+      </div>
+      {chatTab === "game" && <>
       <div className="chat" ref={chatRef} onScroll={onScroll(chatRef, stickChat)} onMouseEnter={() => setUnread(0)}>
         {chat.length === 0 && <div className="chat-empty">Saluda a tu rival 👋</div>}
         {chat.map((m) => (
@@ -425,6 +450,7 @@ function SidePanel({ view, hoverProps, gameId, onView }) {
         <button type="submit" disabled={!text.trim()}>Enviar</button>
       </form>
       {err && <div className="chat-err">{err}</div>}
+      </>}
     </aside>
   );
 }
@@ -449,6 +475,23 @@ export function GameBoard({ gameId, onExit }) {
   const [flyers, setFlyers] = useState([]);
   const [marks, setMarks] = useState([]);
   const left = useCountdown(view);
+  // aviso de "Tu turno" en el centro con sonido de amanecer
+  const [turnBanner, setTurnBanner] = useState(null);
+  const lastTurnSeen = useRef(null);
+  useEffect(() => {
+    if (!view) return;
+    const key = view.turn;
+    const mine = view.my_turn && !view.finished && !view.mulligan;
+    if (lastTurnSeen.current === null) { lastTurnSeen.current = key; return; }
+    if (key !== lastTurnSeen.current) {
+      lastTurnSeen.current = key;
+      if (mine) {
+        setTurnBanner(key);
+        playTurnStart();
+        setTimeout(() => setTurnBanner((cur) => (cur === key ? null : cur)), 2000);
+      }
+    }
+  }, [view && view.turn, view && view.my_turn]);
   const esRef = useRef(null);
   const handRef = useRef(null);
   const fieldRef = useRef(null);
@@ -557,6 +600,7 @@ export function GameBoard({ gameId, onExit }) {
         const a = center(ra);
         const d = center(rd);
         setAttackAnim({ from: a, to: d, seq: la.seq });
+        playAttack();
         setTimeout(() => setAttackAnim((cur) => (cur && cur.seq === la.seq ? null : cur)), 900);
         const el = document.querySelector(`[data-eid="${la.attacker}"]`);
         if (el && el.animate) {
@@ -609,6 +653,10 @@ export function GameBoard({ gameId, onExit }) {
       const newFlyers = [];
       const newMarks = [];
       fresh.forEach((ev, idx) => {
+        if (ev.type === "cast") {
+          if (ev.kind === "minion") setTimeout(playMinionDrop, 150);
+          else playCardCast();
+        }
         if ((ev.type === "cast" && ev.kind !== "hero") || ev.type === "secret" || ev.type === "hero_change") {
           // las cartas de héroe se muestran con su propia animación (hero_change)
           overlayQueue.current.push(ev);
@@ -632,8 +680,13 @@ export function GameBoard({ gameId, onExit }) {
           if (r) newMarks.push({ id: "m" + ev.seq, kind: "summon", rect: r });
         } else if (ev.type === "trigger") {
           // un esbirro (o arma, héroe...) se activa solo: brilla y lanza su efecto
-          const srcEl = document.querySelector(`.board [data-eid="${ev.source}"]`);
-          const rs = (srcEl && srcEl.getBoundingClientRect()) || rectsRef.current[ev.source];
+          let srcEl = document.querySelector(`.board [data-eid="${ev.source}"]`);
+          let rs = (srcEl && srcEl.getBoundingClientRect()) || rectsRef.current[ev.source];
+          if (!rs && ev.from_hero) {
+            // hechizos (ya no están en la mesa): salen del héroe que los lanzó
+            srcEl = document.querySelector(`.board [data-eid="${ev.from_hero}"]`);
+            rs = srcEl && srcEl.getBoundingClientRect();
+          }
           const delay = 250 + idx * 420;
           if (rs) {
             setTimeout(() => {
@@ -654,8 +707,9 @@ export function GameBoard({ gameId, onExit }) {
             const rt = (document.querySelector(`.board [data-eid="${h.eid}"]`) || {}).getBoundingClientRect?.() || rectsRef.current[h.eid];
             if (!rt) return;
             const to = center(rt);
+            // golpes de uno en uno (Bombardero loco, Misiles arcanos): cada uno espera al anterior
             list.push({ id: "t" + ev.seq + "-" + i, from: rs ? center(rs) : to, to, kind: h.kind, noFly: !rs || h.eid === ev.source,
-              amount: h.amount, icon: ev.icon, cls: ev.class_key, delay: delay + 350 });
+              amount: h.amount, icon: ev.icon, cls: ev.class_key, delay: delay + 350 + (h.step || 0) * 650 });
           });
           if (list.length) setEffects((cur) => [...cur, ...list]);
         } else if (ev.type === "hits") {
@@ -920,6 +974,12 @@ export function GameBoard({ gameId, onExit }) {
         </div>
       ))}
       {overlay && <CastOverlay ev={overlay} />}
+      {turnBanner !== null && (
+        <div className="turn-banner" key={turnBanner}>
+          <div className="tb-rays" />
+          <div className="tb-text">¡Tu turno!</div>
+        </div>
+      )}
       {effects.map((fx) => (
         <Projectile key={fx.id} fx={fx} onDone={() => setEffects((cur) => cur.filter((x) => x.id !== fx.id))} />
       ))}

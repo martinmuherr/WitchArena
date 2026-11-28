@@ -543,6 +543,9 @@ class Play(GameAction):
                     player, EventListener.AFTER, player, played_card
                 )
             self.broadcast(player, EventListener.AFTER, player, played_card, target)
+        elif card.zone == Zone.SECRET:
+            # HS_WitchArena: un secreto contrarrestado (Contrahechizo) no debe quedarse puesto
+            card.zone = Zone.GRAVEYARD
 
         player.combo = True
         player.last_card_played = card

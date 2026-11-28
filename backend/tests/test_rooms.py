@@ -73,3 +73,29 @@ def test_cambiar_de_sala_mantiene_cada_coleccion():
     assert card_view("LOOT_149")["atk"] == 2
     rooms.activate("kobolds")
     assert "GIL_692" not in engine_db()
+
+
+def test_geist_necrotico_invoca_necrofago():
+    for room in ("witchwood", "kobolds"):
+        g = _game(room)
+        p = g.player1
+        p.summon("ICC_900")
+        w = p.summon("CS2_168")
+        w.destroy()
+        g.process_deaths() if hasattr(g, "process_deaths") else None
+        assert [m.id for m in p.field].count("ICC_900t") == 1, room
+
+
+def test_contrahechizo_contrarresta_secretos():
+    g = _game("witchwood")
+    p, o = g.player1, g.player2
+    p.max_mana = o.max_mana = 10
+    p.discard_hand()
+    p.give("EX1_287").play()
+    g.end_turn()
+    o.discard_hand()
+    trap = o.give("EX1_610")
+    trap.play()
+    assert list(o.secrets) == []
+    assert list(p.secrets) == []
+    assert trap.zone.name == "GRAVEYARD"

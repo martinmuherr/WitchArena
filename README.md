@@ -47,6 +47,10 @@ el Reptador del pasillo es 5/5, Parches tiene Carga y el poder de Raza el Encade
 - ❄️ **Congelado** se ve como rombos de hielo alrededor del marco del esbirro o del héroe.
 - ⚡ **Efectos que se activan solos** (fin de turno, Últimos alientos, Malabarista de cuchillos, hechizos lanzados por esbirros…): el esbirro brilla y lanza su efecto, y todo queda en el registro.
 - 📜 **Registro completo** en un panel lateral con scroll, y **chat** entre los dos jugadores.
+- 📊 **Estadísticas por sala**: winrate de cada clase y de cada carta, y los mazos que llegan a 12 victorias con el % de partidas en que se jugó cada carta.
+- 💬 **Chat de sala** (uno para cada sala) además del chat de la partida.
+- 🔔 Aviso de **¡Tu turno!** con sonido, y sonidos al jugar cartas y atacar (generados en el navegador, se pueden silenciar).
+- 🧪 Veneno (gota verde) y Viento furioso (corrientes de aire) visibles en la mesa; los golpes aleatorios (Bombardero loco, Misiles arcanos) se animan de uno en uno.
 - 💡 **Palabras clave explicadas** al pasar el ratón, y los esbirros que no pueden ser objetivo de hechizos se ven amarillentos.
 - 📚 **Mazo visible** junto a cada héroe y animación de cada robo; animaciones al morir (con aviso de Último aliento) y al aparecer esbirros.
 
@@ -168,6 +172,8 @@ se han devuelto a su versión de 2018:
 | Glinda Piel de Cuervo | los esbirros de la mano tienen Eco | fallo del motor corregido |
 | Nova sagrada | 2 de daño a **todos los enemigos** (también al héroe) | solo a esbirros |
 | Pacto sacrificial | destruye **cualquier** Demonio | solo aliados |
+| Geist necrótico, Caldero de la bruja | se activan al morir otro esbirro aliado | fallo del motor corregido |
+| Contrahechizo | contrarresta también los secretos | el secreto se quedaba puesto |
 | Raza el Encadenado | poder a **0** en Kóbolds y a **1** en El Bosque Embrujado (nerf de la 10.2) | — |
 
 **Pool de Arena:** los sets Standard de cada momento (ver tabla de salas). Excluye el Salón de la Fama y aplica la

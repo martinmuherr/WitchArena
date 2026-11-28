@@ -53,6 +53,31 @@ SCHEMA = [
         started_at {ts} NOT NULL DEFAULT CURRENT_TIMESTAMP,
         finished_at {ts}
     )""",
+    # estadísticas: una fila por jugador y partida terminada (sin empates)
+    """CREATE TABLE IF NOT EXISTS game_players (
+        id {serial} PRIMARY KEY,
+        match_id INTEGER NOT NULL REFERENCES matches(id),
+        room VARCHAR(20) NOT NULL,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        run_id INTEGER NOT NULL REFERENCES arena_runs(id),
+        card_class VARCHAR(20) NOT NULL,
+        won BOOLEAN NOT NULL,
+        deck TEXT NOT NULL,
+        played TEXT NOT NULL,
+        created_at {ts} NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_gp_room ON game_players(room)",
+    "CREATE INDEX IF NOT EXISTS idx_gp_run ON game_players(run_id)",
+    # chat de cada sala
+    """CREATE TABLE IF NOT EXISTS room_messages (
+        id {serial} PRIMARY KEY,
+        room VARCHAR(20) NOT NULL,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        username VARCHAR(40) NOT NULL,
+        text VARCHAR(200) NOT NULL,
+        created_at {ts} NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_msgs_room ON room_messages(room, id)",
     "CREATE INDEX IF NOT EXISTS idx_runs_user ON arena_runs(user_id, status)",
     "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)",
 ]

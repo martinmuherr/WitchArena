@@ -3,6 +3,8 @@ import { useEffect, useState, useCallback } from "react";
 import { api, setCsrf, setRoom } from "./api.js";
 import { Card, CardArt, RichText } from "./Card.jsx";
 import { GameBoard, HoverPreview } from "./Game.jsx";
+import { RoomChat } from "./RoomChat.jsx";
+import { Stats } from "./Stats.jsx";
 import "./styles.css";
 
 function Auth({ onLogin }) {
@@ -219,6 +221,7 @@ function Lobby({ user, room, onLogout, onChangeRoom }) {
   const [gameId, setGameId] = useState(null);
   const [history, setHistory] = useState([]);
   const [error, setError] = useState(null);
+  const [tab, setTab] = useState("arena");
 
   const load = useCallback(async () => {
     const r = await api.get("/api/run");
@@ -280,7 +283,17 @@ function Lobby({ user, room, onLogout, onChangeRoom }) {
         })}>Cambiar de sala</button>
         <button onClick={onLogout}>Salir</button>
       </header>
+      <nav className="lobby-tabs">
+        <button className={tab === "arena" ? "on" : ""} onClick={() => setTab("arena")}>Arena</button>
+        <button className={tab === "stats" ? "on" : ""} onClick={() => setTab("stats")}>Estadísticas</button>
+      </nav>
+      <aside className="lobby-chat">
+        <div className="sp-title">Chat de {room.name}</div>
+        <RoomChat />
+      </aside>
       {error && <p className="error">{error}</p>}
+      {tab === "stats" && <Stats key={room.key} />}
+      {tab === "arena" && <>
       {!run && (
         <div className="panel center">
           <h2>Arena</h2>
@@ -321,7 +334,8 @@ function Lobby({ user, room, onLogout, onChangeRoom }) {
           <DeckList deck={run.draft.deck} />
         </div>
       )}
-      {history.length > 0 && (
+      </>}
+      {tab === "arena" && history.length > 0 && (
         <div className="panel history">
           <h3>Tus últimos Arenas</h3>
           <ul>

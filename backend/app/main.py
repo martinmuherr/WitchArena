@@ -201,6 +201,110 @@ async def me(request, _):
                          "game_id": gid, "game_room": games[gid].room if gid in games else None})
 
 
+# ------------------------------------------------------------------ chat de sala
+CHAT_MAX = 200
+_room_chat_last = {}
+
+
+def _room_messages(room, after=0):
+    rows = db.query("SELECT id, username, text, created_at FROM room_messages WHERE room = ? AND id > ? "
+                    "ORDER BY id DESC LIMIT 60", (room, after))
+    return [{"id": r["id"], "name": r["username"], "text": r["text"], "t": str(r["created_at"])}
+            for r in reversed(rows)]
+
+
+@api()
+async def room_chat(request, user):
+    room = room_of(request)
+    try:
+        after = int(request.query_params.get("after", "0"))
+    except ValueError:
+        after = 0
+    return JSONResponse({"room": room, "messages": _room_messages(room, after)})
+
+
+@api()
+async def room_chat_send(request, user):
+    room = room_of(request)
+    data = await body_json(request)
+    text = " ".join(str(data.get("text") or "").split())[:CHAT_MAX]
+    if not text:
+        return err("Mensaje vacío")
+    now = time.time()
+    if now - _room_chat_last.get(user["user_id"], 0) < 1.0:
+        return err("Más despacio", 429)
+    _room_chat_last[user["user_id"]] = now
+    db.insert("INSERT INTO room_messages (room, user_id, username, text) VALUES (?, ?, ?, ?)",
+              (room, user["user_id"], user["username"], text))
+    return JSONResponse({"room": room, "messages": _room_messages(room, int(data.get("after") or 0))})
+
+
+# ------------------------------------------------------------------ estadísticas
+_stats_cache = {}
+STATS_TTL = 30
+
+
+def _compute_stats(room):
+    from collections import defaultdict
+    from .cards import card_view
+    rooms.activate(room)
+    rows = db.query("SELECT run_id, card_class, won, deck, played FROM game_players WHERE room = ?", (room,))
+    classes = defaultdict(lambda: [0, 0])
+    cards = defaultdict(lambda: [0, 0, 0])  # partidas con la carta en el mazo, victorias, partidas jugándola
+    by_run = defaultdict(list)
+    for r in rows:
+        won = bool(r["won"])
+        classes[r["card_class"]][0] += 1
+        classes[r["card_class"]][1] += won
+        played = set(json.loads(r["played"]))
+        for cid in set(json.loads(r["deck"])):
+            c = cards[cid]
+            c[0] += 1
+            c[1] += won
+            c[2] += cid in played
+        by_run[r["run_id"]].append(played)
+    class_list = [{"key": k, "name": draft.CLASS_NAMES_ES.get(k, k), "games": g, "wins": w,
+                   "winrate": round(100 * w / g, 1) if g else 0} for k, (g, w) in classes.items()]
+    class_list.sort(key=lambda x: (-x["winrate"], -x["games"]))
+    card_list = []
+    for cid, (g, w, pl) in cards.items():
+        v = card_view(cid)
+        card_list.append({"card": v, "games": g, "wins": w, "winrate": round(100 * w / g, 1) if g else 0,
+                          "played_pct": round(100 * pl / g, 1) if g else 0})
+    card_list.sort(key=lambda x: (-x["games"], -x["winrate"]))
+    decks = []
+    for run in db.query("SELECT r.id, r.state, r.wins, r.losses, r.finished_at, u.username FROM arena_runs r "
+                        "JOIN users u ON u.id = r.user_id WHERE r.room = ? AND r.wins >= ? "
+                        "ORDER BY r.id DESC LIMIT 30", (room, R.MAX_WINS)):
+        st = json.loads(run["state"])
+        games_played = by_run.get(run["id"], [])
+        counts = {}
+        for cid in st.get("deck", []):
+            counts[cid] = counts.get(cid, 0) + 1
+        deck = []
+        for cid, n in counts.items():
+            used = sum(1 for p in games_played if cid in p)
+            deck.append({"card": card_view(cid), "count": n,
+                         "usage": round(100 * used / len(games_played), 1) if games_played else 0})
+        deck.sort(key=lambda d: (d["card"].get("cost") or 0, d["card"].get("name") or ""))
+        decks.append({"id": run["id"], "player": run["username"], "wins": run["wins"], "losses": run["losses"],
+                      "class": draft.CLASS_NAMES_ES.get(st.get("card_class") or "", "?"),
+                      "class_key": st.get("card_class"), "games": len(games_played),
+                      "finished_at": str(run["finished_at"] or ""), "deck": deck})
+    return {"room": room, "total_games": len(rows) // 2, "classes": class_list, "cards": card_list,
+            "decks": decks}
+
+
+@api()
+async def stats(request, user):
+    room = room_of(request)
+    hit = _stats_cache.get(room)
+    if not hit or time.time() - hit[0] > STATS_TTL:
+        hit = (time.time(), _compute_stats(room))
+        _stats_cache[room] = hit
+    return JSONResponse(hit[1])
+
+
 @api(require_login=False)
 async def room_list(request, _):
     counts = online_counts()
@@ -388,6 +492,16 @@ def _finish_game(gid):
     s = games[gid]
     db.execute("UPDATE matches SET winner_user_id = ?, reason = ?, finished_at = CURRENT_TIMESTAMP "
                "WHERE id = ?", (s.winner_user_id, s.finish_reason, gid))
+    if s.winner_user_id is not None:  # los empates no cuentan para las estadísticas
+        for idx, seat in enumerate(s.seats):
+            run = db.query_one("SELECT state FROM arena_runs WHERE id = ?", (seat["run_id"],))
+            cls = (json.loads(run["state"]).get("card_class") if run else None) or "?"
+            db.insert("INSERT INTO game_players (match_id, room, user_id, run_id, card_class, won, deck, played) "
+                      "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                      (gid, s.room, seat["user_id"], seat["run_id"], cls,
+                       s.winner_user_id == seat["user_id"], json.dumps(seat["deck"]),
+                       json.dumps(s.played[idx])))
+        _stats_cache.pop(s.room, None)
     for uid, run_id in game_runs[gid].items():
         if s.winner_user_id is None:
             pass  # empate: no suma nada
@@ -556,6 +670,9 @@ routes = [
     Route("/api/logout", logout, methods=["POST"]),
     Route("/api/me", me),
     Route("/api/rooms", room_list),
+    Route("/api/rooms/chat", room_chat, methods=["GET"]),
+    Route("/api/rooms/chat/send", room_chat_send, methods=["POST"]),
+    Route("/api/stats", stats),
     Route("/api/run", get_run),
     Route("/api/run/new", new_run, methods=["POST"]),
     Route("/api/run/hero", pick_hero, methods=["POST"]),

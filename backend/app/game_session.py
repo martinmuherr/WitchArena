@@ -42,6 +42,39 @@ TYPE_KIND = {CardType.MINION: "minion", CardType.SPELL: "spell", CardType.WEAPON
              CardType.HERO: "hero"}
 
 
+def _install_wave_counter():
+    """Cada vez que se resuelve un Hit/Heal (p. ej. cada misil del Bombardero loco) es una
+    "oleada": los golpes de la misma oleada se animan a la vez y las oleadas, una tras otra."""
+    from fireplace import actions as A
+    from fireplace.dsl.selector import RandomSelector
+
+    def bump(source):
+        game = getattr(source, "game", None)
+        if game is not None:
+            game._wa_wave = getattr(game, "_wa_wave", 0) + 1
+
+    for cls in (A.Hit, A.Heal):
+        if getattr(cls, "_wa_wave_patched", False):
+            continue
+        orig_trigger, orig_do = cls.trigger, cls.do
+
+        def trigger(self, source, _orig=orig_trigger):
+            bump(source)  # un golpe a varios objetivos a la vez (Abominación) = una oleada
+            return _orig(self, source)
+
+        def do(self, source, *args, _orig=orig_do):
+            # objetivo aleatorio repetido (Bombardero loco, Misiles arcanos): cada golpe es una oleada
+            if self._args and isinstance(self._args[0], RandomSelector):
+                bump(source)
+            return _orig(self, source, *args)
+        cls.trigger = trigger
+        cls.do = do
+        cls._wa_wave_patched = True
+
+
+_install_wave_counter()
+
+
 class _Tracer:
     """Observador del motor: anota quién hace qué (daño, curación, invocaciones, hechizos
     lanzados por esbirros...) para poder animarlo y escribirlo en el registro."""
@@ -50,7 +83,7 @@ class _Tracer:
 
     def game_action(self, action, source, *args):
         if type(action).__name__ == "Death" and args:
-            self.entries.append(("Death", None, args[0], ()))
+            self.entries.append(("Death", None, args[0], (), 0))
 
     def __init__(self):
         self.entries = []
@@ -64,7 +97,8 @@ class _Tracer:
             if GameTag.FROZEN not in (tags if not isinstance(tags, dict) else tags.keys()):
                 return
             name = "Freeze"
-        self.entries.append((name, source, target, args))
+        game = getattr(source, "game", None)
+        self.entries.append((name, source, target, args, getattr(game, "_wa_wave", 0)))
 
     def __getattr__(self, name):  # el resto de avisos del motor no nos interesan
         return lambda *a, **k: None
@@ -96,6 +130,7 @@ class GameSession:
         self.finished = False
         self.finish_reason = None
         self.deadline = time.time() + MULLIGAN_SECONDS
+        self.played = [[], []]   # cartas jugadas por cada jugador (para estadísticas)
         self.chat = []           # mensajes entre los dos jugadores
         self._chat_seq = 0
         self._last_said = {}
@@ -218,6 +253,7 @@ class GameSession:
         board = self._board()
         source = card.entity_id if card.type == CardType.MINION else p.hero.entity_id
         cid = card.id
+        self.played[self.players.index(p)].append(cid)
         # todas las cartas jugadas se muestran un momento en pantalla (las de secreto, ocultas al rival)
         self._event({"type": "cast", "player": self.players.index(p), "card": C.card_view(cid),
                      "kind": TYPE_KIND.get(card.type, "spell"),
@@ -407,9 +443,10 @@ class GameSession:
         con last_effect. combat: atacante y defensor (el daño del combate ya se ve)."""
         primary = primary or set()
         combat = combat or set()
+        self._primary_animated = set()
         entries, self._tracer.entries = self._tracer.entries, []
         groups = []  # [(kind, source, amount_or_card, [targets])]
-        for name, src, tgt, args in entries:
+        for name, src, tgt, args, wave in entries:
             if name in ("Death", "Deathrattle"):
                 if self._is_card(tgt) and tgt.type == CardType.MINION:
                     groups.append([(name, getattr(tgt, "entity_id", None), None), None, tgt, []])
@@ -449,7 +486,7 @@ class GameSession:
                 if not self._is_card(spell):
                     continue
                 key = ("cast", src.entity_id, spell.id)
-                groups.append([key, src, spell, [tgt] if self._is_card(tgt) else []])
+                groups.append([key, src, spell, [(tgt, wave)] if self._is_card(tgt) else []])
                 continue
             elif name in ("Buff", "Freeze"):
                 if not self._is_card(tgt) or tgt.zone != Zone.PLAY or tgt.type not in (
@@ -463,10 +500,11 @@ class GameSession:
             if not self._is_card(tgt):
                 continue
             if groups and groups[-1][0] == key:
-                if all(t is not tgt for t in groups[-1][3]):
-                    groups[-1][3].append(tgt)
+                # el mismo objetivo dos veces solo cuenta si son golpes distintos (Bombardero loco)
+                if all(t is not tgt or w != wave for t, w in groups[-1][3]):
+                    groups[-1][3].append((tgt, wave))
             else:
-                groups.append([key, src, None, [tgt]])
+                groups.append([key, src, None, [(tgt, wave)]])
 
         animated = set()
         verbs = {"damage": " inflige %s p. de daño a ", "heal": " restaura %s p. de salud a ",
@@ -476,6 +514,9 @@ class GameSession:
             if kind == "Death":
                 self.log.append([self._ref(extra), {"t": " muere"}])
                 continue
+            waves = sorted({w for _, w in targets})
+            targets_w = targets
+            targets = [t for t, _ in targets]
             if kind == "Deathrattle":
                 self.log.append([{"t": "Último aliento: "}, self._ref(extra)])
                 continue
@@ -491,27 +532,38 @@ class GameSession:
                              "by": C.card_view(src.id)["name"], "source": src_eid})
                 continue
             line = [src_ref, {"t": verbs[kind] % amount if "%s" in verbs[kind] else verbs[kind]}]
-            for i, t in enumerate(targets[:8]):
+            for i, t in enumerate(targets[:10]):
                 if i:
                     line.append({"t": ", "})
                 line.append(self._ref(t))
             self.log.append(line)
-            # animación: el origen brilla y lanza un efecto a cada objetivo
-            if src_eid in primary or kind == "summon":
+            # animación: el origen brilla y lanza un efecto a cada objetivo. Lo que hace la carta
+            # del jugador ya se anima con last_effect, salvo los golpes de uno en uno (Bombardero
+            # loco, Misiles arcanos...), que se animan aquí en orden para dar emoción.
+            multi = kind in ("damage", "heal") and len(waves) > 1
+            if kind == "summon" or (src_eid in primary and not multi):
                 continue
             hits = []
-            for t in targets[:10]:
+            for t, w in targets_w[:16]:
                 hk = {"damage": "damage", "heal": "heal", "destroy": "damage",
                       "buff": "buff", "freeze": "freeze"}[kind]
-                hits.append({"eid": t.entity_id, "kind": hk,
+                hits.append({"eid": t.entity_id, "kind": hk, "step": waves.index(w) if multi else 0,
                              "amount": amount if kind in ("damage", "heal") else None})
                 if kind in ("damage", "heal"):
                     animated.add(t.entity_id)
+                    if src_eid in primary:
+                        self._primary_animated.add(t.entity_id)
             sv = C.card_view(src.id)
+            hero = getattr(src.controller, "hero", None)
             self._event({"type": "trigger", "source": src_eid, "hits": hits,
+                         "from_hero": hero.entity_id if hero is not None else None,
                          "icon": sv.get("icon"), "class_key": sv.get("class_key"),
                          "card": sv, "player": self.players.index(src.controller)})
         self.log = self.log[-LOG_KEEP:]
+        # lo que ya se anima golpe a golpe no se repite en last_effect
+        if self._primary_animated and self.last_effect:
+            self.last_effect["hits"] = [h for h in self.last_effect["hits"]
+                                        if h["eid"] not in self._primary_animated]
         return animated
 
     # ------------------------------------------------------------------ chat
