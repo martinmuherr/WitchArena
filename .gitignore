@@ -9,3 +9,4 @@ frontend/node_modules/
 tunel/cloudflared.exe
 tunel/*.log
 tunel/url.txt
+backend/art_cache/

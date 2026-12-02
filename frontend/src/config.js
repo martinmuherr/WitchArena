@@ -3,5 +3,6 @@
 // Si algún día hay que retirarlo, basta con poner CARD_ART = false y recompilar:
 // la web vuelve a los iconos de game-icons.net.
 export const CARD_ART = true;
-export const ART_BASE = "https://art.hearthstonejson.com/v1/256x/";
+// Las imágenes se sirven a través de nuestro servidor (que las trae de HearthstoneJSON)
+export const ART_BASE = "/art/256x/";
 export const ART_SOURCE_URL = "https://hearthstonejson.com/docs/images.html";

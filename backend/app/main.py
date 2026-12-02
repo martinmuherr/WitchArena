@@ -664,11 +664,61 @@ async def lifespan(app):
     task.cancel()
 
 
+# ------------------------------------------------------------------ arte de las cartas
+# El CDN de HearthstoneJSON envía las imágenes de forma que Chrome las bloquea al cargarlas
+# desde otra web (ERR_BLOCKED_BY_ORB). Las pedimos desde el servidor, las guardamos en disco
+# y las servimos nosotros como image/jpeg (además, el CDN deja de ver la IP de los jugadores).
+import re as _re  # noqa: E402
+import urllib.request  # noqa: E402
+
+ART_SOURCE = "https://art.hearthstonejson.com/v1/{size}/{cid}.jpg"
+ART_CACHE = os.path.join(os.path.dirname(__file__), "..", "art_cache")
+_ART_ID = _re.compile(r"^[A-Za-z0-9_]{1,40}$")
+_art_missing = {}          # (size, id) -> momento en que falló (no insistir durante un rato)
+_art_sem = asyncio.Semaphore(6)
+
+
+def _download_art(url, path):
+    req = urllib.request.Request(url, headers={"User-Agent": "WitchArena (proyecto de fans)"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        data = r.read(3_000_000)
+    if not data.startswith(b"\xff\xd8"):  # tiene que ser un JPEG de verdad
+        raise ValueError("no es un JPEG")
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+
+async def card_art(request):
+    size = request.path_params["size"]
+    cid = request.path_params["cid"]
+    if size not in ("256x", "512x") or not _ART_ID.match(cid):
+        return Response(status_code=404)
+    path = os.path.join(ART_CACHE, size, cid + ".jpg")
+    if not os.path.exists(path):
+        key = (size, cid)
+        if time.time() - _art_missing.get(key, 0) < 600:
+            return Response(status_code=404)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        async with _art_sem:
+            if not os.path.exists(path):
+                try:
+                    await asyncio.get_running_loop().run_in_executor(
+                        None, _download_art, ART_SOURCE.format(size=size, cid=cid), path)
+                except Exception:  # noqa: BLE001 - sin arte se ve el icono de respaldo
+                    _art_missing[key] = time.time()
+                    return Response(status_code=404)
+    return FileResponse(path, media_type="image/jpeg",
+                        headers={"Cache-Control": "public, max-age=2592000, immutable"})
+
+
 routes = [
     Route("/api/register", register, methods=["POST"]),
     Route("/api/login", login, methods=["POST"]),
     Route("/api/logout", logout, methods=["POST"]),
     Route("/api/me", me),
+    Route("/art/{size}/{cid}.jpg", card_art),
     Route("/api/rooms", room_list),
     Route("/api/rooms/chat", room_chat, methods=["GET"]),
     Route("/api/rooms/chat/send", room_chat_send, methods=["POST"]),
