@@ -698,3 +698,15 @@ body::before { content: ""; position: fixed; inset: 0; pointer-events: none; z-i
 .d12-usage { position: relative; height: 16px; background: #0008; border-radius: 8px; font-size: 11px; text-align: center; line-height: 16px; overflow: hidden; }
 .d12-usage i { position: absolute; left: 0; top: 0; bottom: 0; background: #3f8f3a; z-index: -0; opacity: .6; }
 .d12-usage em { position: relative; font-style: normal; }
+
+/* ===== El panel lateral flota encima de la mesa y no desplaza nada ===== */
+.board { padding-left: 0 !important; }
+.board-credit { left: 0 !important; }
+.side-panel { top: 46px; bottom: auto; height: calc(100vh - 290px); min-height: 300px; width: 250px;
+  background: #140e08d9; backdrop-filter: blur(3px); transition: transform .2s, opacity .2s; }
+.side-panel.closed { transform: translateX(-110%); opacity: 0; pointer-events: none; }
+.sp-toggle { position: fixed; left: 10px; top: 10px; z-index: 26; padding: 4px 10px; font-size: 14px; border-radius: 10px;
+  background: #140e08e6; border: 2px solid #6b5129; color: #e9d8b0; display: flex; gap: 4px; align-items: center; }
+.sp-toggle.open { padding: 4px 12px; }
+.side.mine .hand, .hand-slot { position: relative; z-index: 30; }
+@media (max-width: 1150px) { .side-panel { width: 210px; } }

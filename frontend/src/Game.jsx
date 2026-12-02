@@ -369,6 +369,14 @@ function SidePanel({ view, hoverProps, gameId, onView }) {
   const lastSeen = useRef(null);
   const [unread, setUnread] = useState(0);
   const [chatTab, setChatTab] = useState("game");
+  // el panel flota encima de la mesa (no desplaza nada) y se puede plegar
+  const [open, setOpen] = useState(() => {
+    try { return localStorage.getItem("wa-panel") !== "0"; } catch (e) { return true; }
+  });
+  const toggle = () => setOpen((o) => {
+    try { localStorage.setItem("wa-panel", o ? "0" : "1"); } catch (e) { /* nada */ }
+    return !o;
+  });
   const chatTabRef = useRef("game");
   chatTabRef.current = chatTab;
   const [roomUnread, setRoomUnread] = useState(0);
@@ -406,7 +414,12 @@ function SidePanel({ view, hoverProps, gameId, onView }) {
     }
   };
   return (
-    <aside className="side-panel" onClick={(e) => e.stopPropagation()}>
+    <>
+    <button className={"sp-toggle" + (open ? " open" : "")} onClick={(e) => { e.stopPropagation(); toggle(); }}
+      title={open ? "Ocultar registro y chat" : "Mostrar registro y chat"}>
+      {open ? "◀" : <>📜 💬{(unread > 0 || roomUnread > 0) && <span className="unread">{unread + roomUnread}</span>}</>}
+    </button>
+    <aside className={"side-panel" + (open ? "" : " closed")} onClick={(e) => e.stopPropagation()}>
       <div className="sp-title">Registro</div>
       <div className="log" ref={logRef} onScroll={onScroll(logRef, stickLog)}>
         {view.log.map((entry, i) => (
@@ -452,6 +465,7 @@ function SidePanel({ view, hoverProps, gameId, onView }) {
       {err && <div className="chat-err">{err}</div>}
       </>}
     </aside>
+    </>
   );
 }
 
@@ -481,9 +495,11 @@ export function GameBoard({ gameId, onExit }) {
   useEffect(() => {
     if (!view) return;
     const key = view.turn;
-    const mine = view.my_turn && !view.finished && !view.mulligan;
+    const mine = view.my_turn && !view.finished && !view.mulligan && !view.in_mulligan;
+    if (!mine) setTurnBanner(null); // si el turno ya no es tuyo, el aviso desaparece al momento
     if (lastTurnSeen.current === null) { lastTurnSeen.current = key; return; }
-    if (key !== lastTurnSeen.current) {
+    // solo cuando empieza un turno NUEVO que de verdad es tuyo
+    if (key > lastTurnSeen.current) {
       lastTurnSeen.current = key;
       if (mine) {
         setTurnBanner(key);
@@ -508,9 +524,10 @@ export function GameBoard({ gameId, onExit }) {
     let lastEvent = 0;
     let lastVersion = -1;
     const apply = (v) => {
-      if (v && v.version !== lastVersion) {
+      // nunca volvemos a una versión más antigua (SSE y la consulta periódica pueden cruzarse)
+      if (v && v.version > lastVersion) {
         lastVersion = v.version;
-        setView(v);
+        setView((cur) => (!cur || v.version >= cur.version ? v : cur));
       }
     };
     const connect = () => {
@@ -747,7 +764,8 @@ export function GameBoard({ gameId, onExit }) {
     setSel(null);
     setChooseFor(null);
     try {
-      setView(await api.post(`/api/game/${gameId}/action`, data));
+      const nv = await api.post(`/api/game/${gameId}/action`, data);
+      setView((cur) => (!cur || nv.version >= cur.version ? nv : cur));
     } catch (e) {
       setError(e.message);
     }
@@ -923,7 +941,8 @@ export function GameBoard({ gameId, onExit }) {
         </div>
       </div>
 
-      <SidePanel view={view} hoverProps={hoverProps} gameId={gameId} onView={setView} />
+      <SidePanel view={view} hoverProps={hoverProps} gameId={gameId}
+        onView={(nv) => setView((cur) => (!cur || nv.version >= cur.version ? nv : cur))} />
 
       <div className="midline">
         <div className="mid-spacer" />
